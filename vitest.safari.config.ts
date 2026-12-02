@@ -10,9 +10,33 @@
 // If the main config's aliases or setup change, change them here too.
 import { defineConfig } from 'vitest/config'
 import { webdriverio } from '@vitest/browser-webdriverio'
+import { appendFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import type { Reporter, TestCase } from 'vitest/node'
 
 const core = (path: string) => fileURLToPath(new URL(`packages/core/src/${path}`, import.meta.url))
+
+/**
+ * Writes each test's outcome and its errors' messages, one JSON object a
+ * line, to $SAFARI_RESULTS. Safari's stack strings leave the message out,
+ * and Vitest's JSON report keeps only the stack, so a failure's drift
+ * would be lost there.
+ */
+function results(file: string | undefined): Reporter {
+  if (!file) return {}
+  return {
+    onInit: () => writeFileSync(file, ''),
+    onTestCaseResult(test: TestCase) {
+      const result = test.result()
+      appendFileSync(file, JSON.stringify({
+        file: test.module.relativeModuleId,
+        name: test.fullName,
+        state: result.state,
+        errors: (result.errors ?? []).map((e) => e.message),
+      }) + '\n')
+    },
+  }
+}
 
 export default defineConfig({
   resolve: {
@@ -23,6 +47,7 @@ export default defineConfig({
     ],
   },
   test: {
+    reporters: ['default', results(process.env.SAFARI_RESULTS)],
     testTimeout: 60_000,
     hookTimeout: 60_000,
     projects: [

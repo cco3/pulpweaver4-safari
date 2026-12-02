@@ -1,42 +1,36 @@
-// Turns Vitest's JSON report of the Safari run into a Markdown summary:
-// the browser, then every test, with how far off it is where it failed.
+// Turns the Safari run's results (vitest.safari.config.ts's reporter, one
+// JSON object a line) into a Markdown summary: the browser, then each
+// failing test with how far off it is.
 //
-//   node summary.mjs <safari.json> <safari-version> <macos-version> <commit>
+//   node summary.mjs <safari.jsonl> <safari-version> <macos-version> <commit>
 import { readFileSync } from 'node:fs'
 
 const [file, safari, macos, commit] = process.argv.slice(2)
-let report
+let rows
 try {
-  report = JSON.parse(readFileSync(file, 'utf8'))
+  rows = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
 } catch (e) {
-  console.log(`## Safari widths\n\nNo report: ${e.message}`)
+  console.log(`## Safari widths\n\nNo results: ${e.message}`)
   process.exit(0)
 }
 
-const rows = []
-for (const suite of report.testResults ?? []) {
-  const path = suite.name.replace(/^.*?\/tests\//, 'tests/')
-  if (!suite.assertionResults?.length && suite.message) rows.push({ path, name: '(file)', status: 'failed', note: suite.message.split('\n')[0] })
-  for (const t of suite.assertionResults ?? []) {
-    const message = (t.failureMessages ?? []).join('\n')
-    const drift = /drifts (-?[\d.]+) px/.exec(message) ?? /ends (-?[\d.]+) px off/.exec(message)
-    const note = t.status === 'failed' ? (drift ? `${drift[1]} px` : message.split('\n')[0].slice(0, 160)) : ''
-    rows.push({ path, name: t.fullName, status: t.status, note })
-  }
+const cell = (s) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ')
+const offBy = (message) => {
+  const m = /drifts (-?[\d.]+) px/.exec(message) ?? /ends (-?[\d.]+) px off/.exec(message)
+  return m ? `${m[1]} px` : message.split('\n')[0].slice(0, 160)
 }
-
-const passed = rows.filter((r) => r.status === 'passed').length
-const failed = rows.filter((r) => r.status === 'failed')
+const passed = rows.filter((r) => r.state === 'passed').length
+const failed = rows.filter((r) => r.state === 'failed')
 const out = [
   '## Safari widths',
   '',
   `Safari ${safari} on macOS ${macos}, pulpweaver4 ${commit}.`,
-  `Tolerance: one 1/64 px layout unit plus 0.002 px, as for Linux WebKit.`,
+  'Tolerance: one 1/64 px layout unit plus 0.002 px, as for Linux WebKit.',
   '',
   `**${passed} passed, ${failed.length} failed** of ${rows.length}.`,
 ]
 if (failed.length) {
   out.push('', '| File | Test | Off by |', '|---|---|---|')
-  for (const r of failed) out.push(`| ${r.path} | ${r.name.replace(/\|/g, '\\|')} | ${r.note.replace(/\|/g, '\\|')} |`)
+  for (const r of failed) out.push(`| ${r.file} | ${cell(r.name)} | ${cell(r.errors.map(offBy).join('; '))} |`)
 }
 console.log(out.join('\n'))

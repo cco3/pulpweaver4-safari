@@ -20,13 +20,15 @@ gh run watch -R cco3/pulpweaver4-safari
 ```
 
 The run's summary gives the Safari and macOS versions and, for each failing
-case, how far its width is from the engine's measurer. The Vitest JSON
-report is kept as an artifact.
+case, how far its width is from the engine's measurer. Each test's
+result and messages are kept as an artifact (`safari.jsonl`).
 
 - `.github/workflows/safari.yml`: the workflow.
 - `vitest.safari.config.ts`: the `safari` project, copied into the
   pulpweaver4 checkout; it repeats what pulpweaver4's `vitest.config.ts`
   gives its `webkit` project, with the WebdriverIO provider.
-- `scripts/summary.mjs`: the run's Markdown summary.
+- `scripts/summary.mjs`: the run's Markdown summary, from what the config's
+  reporter writes (Safari's stack strings leave assertion messages out, so
+  Vitest's own JSON report has no drifts).
 
 Free macOS minutes depend on this repository staying public.

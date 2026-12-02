@@ -119,13 +119,12 @@ jobs:
         working-directory: src
         run: |
           echo "Safari $SAFARI on macOS $MACOS"
-          npx vitest run --config vitest.safari.config.ts --project safari \
-            --reporter=default --reporter=json --outputFile.json=../safari.json
+          SAFARI_RESULTS=../safari.jsonl npx vitest run --config vitest.safari.config.ts --project safari
       - name: Summary
         if: always()
-        run: node runner/scripts/summary.mjs safari.json "$SAFARI" "$MACOS" "$COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node runner/scripts/summary.mjs safari.jsonl "$SAFARI" "$MACOS" "$COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: safari-${{ env.SAFARI }}-macos-${{ env.MACOS }}
-          path: safari.json
+          path: safari.jsonl
