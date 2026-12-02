@@ -1,0 +1,131 @@
+# pulpweaver4's width tests (tests/widths) in real Safari, which runs only on
+# macOS and shapes text with Core Text, not the HarfBuzz of Linux WebKit
+# (https://gitlab.com/inkylabs/pulpweaver4/-/work_items/72).
+#
+# Two jobs:
+# - assets (Linux): `bazel run //:assets` in the pulpweaver4 checkout, from
+#   the shared Inky Labs cache where it has them, which writes the generated
+#   files the core imports (WebAssembly, pdf.js, ICC profiles…). Bazel's
+#   toolchains come from Nix, so this runs on Linux, and the files go to the
+#   macOS job as an artifact.
+# - safari (macOS): npm ci, the WebdriverIO provider beside it (never in
+#   pulpweaver4's own lockfile), and Vitest over safaridriver, with
+#   vitest.safari.config.ts. The summary lists each failing case's drift.
+#
+# Run it from anywhere with gh:
+#   gh workflow run safari.yml -R cco3/pulpweaver4-safari [-f ref=<branch|sha>] [-f repository=<git url>]
+name: Safari widths
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: pulpweaver4's Git URL (the fork, to test a merge request's branch)
+        default: https://gitlab.com/inkylabs/pulpweaver4.git
+      ref:
+        description: Branch, tag or commit
+        default: master
+      runner:
+        description: macOS runner image (its Safari is the one tested)
+        type: choice
+        default: macos-latest
+        options: [macos-latest, macos-15, macos-26]
+  # Weekly, so a Safari release that drifts shows up.
+  schedule:
+    - cron: '17 9 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  REPOSITORY: ${{ inputs.repository || 'https://gitlab.com/inkylabs/pulpweaver4.git' }}
+  REF: ${{ inputs.ref || 'master' }}
+
+jobs:
+  assets:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.clone.outputs.commit }}
+    steps:
+      - name: Clone pulpweaver4
+        id: clone
+        run: |
+          git clone --filter=blob:none --no-checkout "$REPOSITORY" src
+          git -C src fetch --filter=blob:none origin "$REF"
+          git -C src checkout --detach FETCH_HEAD
+          echo "commit=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git -C src log -1 --oneline
+      - uses: cachix/install-nix-action@v32
+      # Bazel's linux-sandbox needs unprivileged user namespaces, which
+      # Ubuntu 24.04's AppArmor restricts.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install Bazelisk
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL -o "$HOME/bin/bazel" https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
+          chmod +x "$HOME/bin/bazel"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Build the generated files
+        working-directory: src
+        run: |
+          bazel run //:assets > ../assets.list
+          sed -n 's|^  ||p' ../assets.list > ../assets.files
+          wc -l < ../assets.files
+          tar -cf ../assets.tar -T ../assets.files
+      - uses: actions/upload-artifact@v7
+        with:
+          name: assets
+          path: assets.tar
+          retention-days: 1
+
+  safari:
+    needs: assets
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    env:
+      COMMIT: ${{ needs.assets.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: runner
+      - name: Clone pulpweaver4
+        run: |
+          git clone --filter=blob:none --no-checkout "$REPOSITORY" src
+          git -C src fetch --filter=blob:none origin "$COMMIT"
+          git -C src checkout --detach "$COMMIT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install
+        working-directory: src
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+          # The provider matching Vitest 5 (5.0.0 is its latest), kept out
+          # of pulpweaver4's lockfile: it brings some 120 MB of drivers.
+          npm install --no-save --ignore-scripts --no-audit --no-fund --loglevel=error \
+            @vitest/browser-webdriverio@5.0.0 webdriverio@9
+          cp ../runner/vitest.safari.config.ts .
+      - uses: actions/download-artifact@v8
+        with:
+          name: assets
+      - name: Unpack the generated files
+        run: tar -xmf assets.tar -C src
+      - name: Enable safaridriver
+        run: |
+          sudo safaridriver --enable
+          echo "SAFARI=$(defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString)" >> "$GITHUB_ENV"
+          echo "MACOS=$(sw_vers -productVersion)" >> "$GITHUB_ENV"
+      - name: Width tests in Safari
+        working-directory: src
+        run: |
+          echo "Safari $SAFARI on macOS $MACOS"
+          npx vitest run --config vitest.safari.config.ts --project safari \
+            --reporter=default --reporter=json --outputFile.json=../safari.json
+      - name: Summary
+        if: always()
+        run: node runner/scripts/summary.mjs safari.json "$SAFARI" "$MACOS" "$COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: safari-${{ env.SAFARI }}-macos-${{ env.MACOS }}
+          path: safari.json
